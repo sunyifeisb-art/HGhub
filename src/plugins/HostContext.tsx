@@ -3,6 +3,7 @@ import { onPluginAuthFailure, onPluginAuthSuccess, pluginCommand, pluginError, t
 import type { MediaItem } from "./protocol";
 import type { EpisodeProgress, WatchCatalogue } from "./watchStatus";
 import { clearMetadataCache } from './metadataCache';
+import { syncBundledPlugins } from "./bundledPlugins";
 import { emptyUpdateState, pendingUpdates, tickPluginUpdates, type UpdateState } from "./updateClient";
 
 import { readSourceTags, writeSourceTags, type SourceTag } from "./sourceTags";
@@ -11,7 +12,7 @@ export interface LocalProgress { pluginId: string; mediaId: string; playlistId?:
 export interface LibraryEntry { pluginId: string; mediaId: string; item: MediaItem; favorite: boolean; tracking: boolean; updatedAt: number; lastProgress?: LocalProgress; latestLabel?: string; episodeProgress?: EpisodeProgress[] }
 interface WatchMetadata { count: number; catalogue?: WatchCatalogue }
 export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; playbackFallback: boolean; autoNext: boolean; homeAutoPlay: boolean }
-const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: false, playbackFallback: true, autoNext: true, homeAutoPlay: true };
+const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: true, playbackFallback: true, autoNext: true, homeAutoPlay: true };
 // 看过的元数据缓存（hpp.watchMetadata.v1）只为本机记进度服务，超长历史与已卸载插件要清掉。
 const WATCH_METADATA_LIMIT = 2000;
 function readPreferences(): Preferences {
@@ -20,7 +21,7 @@ function readPreferences(): Preferences {
     for (const key of ["homeMode", "searchMode"] as const) if (["all", "single", "multiple"].includes(raw[key])) p[key] = raw[key];
     for (const key of ["homeIds", "searchIds", "order", "hiddenHomeIds", "hiddenSections"] as const) if (Array.isArray(raw[key])) p[key] = [...new Set<string>(raw[key].filter((v: unknown) => typeof v === "string"))];
     if (raw.sectionOrder && typeof raw.sectionOrder === "object" && !Array.isArray(raw.sectionOrder)) p.sectionOrder = Object.fromEntries(Object.entries(raw.sectionOrder).filter(([,v]) => Array.isArray(v)).map(([id,v]) => [id, [...new Set((v as unknown[]).filter((id): id is string => typeof id === "string"))]]));
-    p.mature = raw.mature === true; p.playbackFallback = raw.playbackFallback !== false; p.autoNext = raw.autoNext !== false; p.homeAutoPlay = raw.homeAutoPlay !== false; return p;
+    p.mature = raw.mature !== false; p.playbackFallback = raw.playbackFallback !== false; p.autoNext = raw.autoNext !== false; p.homeAutoPlay = raw.homeAutoPlay !== false; return p;
   } catch { return defaults; }
 }
 // Cold start paints from the last known plugin list while `list` re-validates in the background.
@@ -129,10 +130,12 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
     setReloading(true);
     try {
       // A hung list() must not leave home on「正在加载…」forever; surface a retryable error instead.
-      const list = await Promise.race([
+      const readList = () => Promise.race([
         pluginCommand<InstalledPlugin[]>("list"),
         new Promise<never>((_, reject) => { timer = window.setTimeout(() => reject(new Error("读取片源列表超时，请重试。")), 20000); }),
       ]);
+      let list = await readList();
+      if (await syncBundledPlugins()) list = await readList();
       setPlugins(list);
       try { localStorage.setItem("hpp.plugins", JSON.stringify(list)); } catch { /* cache is best-effort */ }
       setError("");
